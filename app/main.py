@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse
 from app.dashboard.manager import dashboard_manager
 from app.db.models import Base
 from app.db.session import engine
-from app.routers import chat, orders, whatsapp
+from app.routers import chat, orders, voice, whatsapp
 
 logging.basicConfig(
     level=logging.INFO,
@@ -36,6 +36,7 @@ app = FastAPI(
 )
 
 # Routers
+app.include_router(voice.router)
 app.include_router(whatsapp.router)
 app.include_router(orders.router)
 app.include_router(chat.router)
@@ -59,6 +60,21 @@ async def dashboard_ws(ws: WebSocket):
             await ws.receive_text()
     except WebSocketDisconnect:
         dashboard_manager.disconnect(ws)
+
+
+# Voice WebSocket (Twilio Audio-Stream)
+@app.websocket("/ws/voice/{session_id}")
+async def voice_ws(ws: WebSocket, session_id: str):
+    """WebSocket-Endpoint für Twilio Voice Audio-Streaming."""
+    from app.pipeline.voice_pipeline import create_voice_pipeline
+
+    logger.info(f"Voice WebSocket verbunden: {session_id}")
+    try:
+        await create_voice_pipeline(ws, session_id)
+    except WebSocketDisconnect:
+        logger.info(f"Voice WebSocket getrennt: {session_id}")
+    except Exception:
+        logger.exception(f"Voice Pipeline Fehler: {session_id}")
 
 
 @app.get("/health")

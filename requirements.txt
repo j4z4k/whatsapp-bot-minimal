@@ -5,6 +5,9 @@ uvicorn[standard]>=0.27.0
 # LLM
 openai>=1.12.0
 
+# Voice Pipeline
+pipecat-ai[deepgram,azure,twilio]>=0.0.30
+
 # Twilio
 twilio>=8.0.0
 

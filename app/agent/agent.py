@@ -1,9 +1,10 @@
 import json
 import logging
+import uuid
 
 from openai import AsyncOpenAI
 
-from app.agent.prompts import SYSTEM_PROMPT
+from app.agent.prompts import SYSTEM_PROMPT, SYSTEM_PROMPT_VOICE
 from app.agent.tool_executor import execute_tool
 from app.agent.tools import TOOLS
 from app.cache import redis_client
@@ -29,13 +30,17 @@ async def run_agent(user_message: str, session_id: str) -> str:
         return "Entschuldigung, die Sitzung ist abgelaufen. Bitte versuchen Sie es erneut."
 
     # Restaurant-Name für den System-Prompt holen
-    import uuid
     restaurant_id = uuid.UUID(session["restaurant_id"])
     async with async_session() as db:
         restaurant = await crud.get_restaurant_by_id(db, restaurant_id)
     restaurant_name = restaurant.name if restaurant else "Restaurant"
 
-    system_prompt = SYSTEM_PROMPT.format(restaurant_name=restaurant_name)
+    # Voice-Kanal bekommt kürzeren, telefon-optimierten Prompt
+    channel = session.get("channel", "")
+    if channel == "voice":
+        system_prompt = SYSTEM_PROMPT_VOICE.format(restaurant_name=restaurant_name)
+    else:
+        system_prompt = SYSTEM_PROMPT.format(restaurant_name=restaurant_name)
 
     # Konversationshistorie aufbauen
     messages = [{"role": "system", "content": system_prompt}]
@@ -43,12 +48,16 @@ async def run_agent(user_message: str, session_id: str) -> str:
     messages.append({"role": "user", "content": user_message})
 
     for _ in range(MAX_TOOL_ROUNDS):
-        response = await client.chat.completions.create(
-            model=settings.openai_model,
-            messages=messages,
-            tools=TOOLS,
-            tool_choice="auto",
-        )
+        try:
+            response = await client.chat.completions.create(
+                model=settings.openai_model,
+                messages=messages,
+                tools=TOOLS,
+                tool_choice="auto",
+            )
+        except Exception:
+            logger.exception("OpenAI API Fehler")
+            return "Entschuldigung, es gibt gerade ein technisches Problem. Bitte versuchen Sie es gleich nochmal."
 
         choice = response.choices[0]
 

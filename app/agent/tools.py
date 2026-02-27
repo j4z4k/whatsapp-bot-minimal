@@ -61,6 +61,27 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "update_item_quantity",
+            "description": "Ändert die Menge eines Gerichts in der Bestellung. Bei Menge 0 wird es entfernt.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "item_name": {
+                        "type": "string",
+                        "description": "Name des Gerichts",
+                    },
+                    "quantity": {
+                        "type": "integer",
+                        "description": "Neue Menge (0 zum Entfernen)",
+                    },
+                },
+                "required": ["item_name", "quantity"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_current_order",
             "description": "Gibt die aktuelle Bestellung zurück (für Zusammenfassung).",
             "parameters": {"type": "object", "properties": {}, "required": []},

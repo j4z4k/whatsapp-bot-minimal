@@ -1,6 +1,7 @@
 import json
 import uuid
 from decimal import Decimal
+from difflib import SequenceMatcher
 
 from app.cache import redis_client
 from app.db import crud
@@ -24,6 +25,9 @@ async def execute_tool(name: str, args: dict, session_id: str) -> str:
     elif name == "remove_item_from_order":
         return await _remove_item(session_id, session, args)
 
+    elif name == "update_item_quantity":
+        return await _update_item_quantity(session_id, session, args)
+
     elif name == "get_current_order":
         return await _get_current_order(session)
 
@@ -31,6 +35,38 @@ async def execute_tool(name: str, args: dict, session_id: str) -> str:
         return await _submit_order(session_id, session, args)
 
     return json.dumps({"error": f"Unbekanntes Tool: {name}"})
+
+
+def _fuzzy_match(query: str, menu_items) -> tuple:
+    """Findet das beste Menü-Item per Fuzzy-Matching.
+
+    Returns: (matching_item, score) oder (None, 0)
+    """
+    query_lower = query.lower().strip()
+
+    # 1. Exakte Übereinstimmung
+    for mi in menu_items:
+        if mi.name.lower() == query_lower:
+            return mi, 1.0
+
+    # 2. Teilstring-Match (z.B. "Margherita" in "Pizza Margherita")
+    for mi in menu_items:
+        if query_lower in mi.name.lower() or mi.name.lower() in query_lower:
+            return mi, 0.9
+
+    # 3. SequenceMatcher für Tippfehler (z.B. "Margarita" → "Margherita")
+    best_match = None
+    best_score = 0.0
+    for mi in menu_items:
+        score = SequenceMatcher(None, query_lower, mi.name.lower()).ratio()
+        if score > best_score:
+            best_score = score
+            best_match = mi
+
+    if best_score >= 0.6:
+        return best_match, best_score
+
+    return None, 0.0
 
 
 async def _get_menu(restaurant_id: uuid.UUID, category: str | None) -> str:
@@ -60,18 +96,7 @@ async def _add_item(
     async with async_session() as db:
         menu_items = await crud.get_menu(db, restaurant_id)
 
-    matching = None
-    for mi in menu_items:
-        if mi.name.lower() == item_name.lower():
-            matching = mi
-            break
-
-    if not matching:
-        # Fuzzy: Teilstring-Suche
-        for mi in menu_items:
-            if item_name.lower() in mi.name.lower() or mi.name.lower() in item_name.lower():
-                matching = mi
-                break
+    matching, score = _fuzzy_match(item_name, menu_items)
 
     if not matching:
         available = [mi.name for mi in menu_items]
@@ -82,6 +107,29 @@ async def _add_item(
             },
             ensure_ascii=False,
         )
+
+    # Bei unsicherem Match den korrekten Namen mitgeben
+    matched_info = {}
+    if score < 0.9:
+        matched_info["hinweis"] = f"Meinten Sie '{matching.name}'? Wurde als '{matching.name}' hinzugefügt."
+
+    # Prüfen ob Item schon in Bestellung — dann Menge erhöhen
+    for existing in session["current_order"]:
+        if existing["name"] == matching.name:
+            existing["quantity"] += quantity
+            if notes:
+                existing["notes"] = notes
+            await redis_client.save_session(session_id, session)
+            return json.dumps(
+                {
+                    "added": matching.name,
+                    "quantity": existing["quantity"],
+                    "price": f"{matching.price:.2f}€",
+                    "hinweis": f"Menge auf {existing['quantity']} erhöht.",
+                    **matched_info,
+                },
+                ensure_ascii=False,
+            )
 
     order_item = {
         "name": matching.name,
@@ -94,7 +142,12 @@ async def _add_item(
     await redis_client.save_session(session_id, session)
 
     return json.dumps(
-        {"added": matching.name, "quantity": quantity, "price": f"{matching.price:.2f}€"},
+        {
+            "added": matching.name,
+            "quantity": quantity,
+            "price": f"{matching.price:.2f}€",
+            **matched_info,
+        },
         ensure_ascii=False,
     )
 
@@ -109,6 +162,47 @@ async def _remove_item(session_id: str, session: dict, args: dict) -> str:
             await redis_client.save_session(session_id, session)
             return json.dumps(
                 {"removed": removed["name"]}, ensure_ascii=False
+            )
+
+    # Fuzzy-Suche in der Bestellung
+    best_match = None
+    best_score = 0.0
+    best_idx = 0
+    for i, item in enumerate(order):
+        score = SequenceMatcher(None, item_name, item["name"].lower()).ratio()
+        if score > best_score:
+            best_score = score
+            best_match = item
+            best_idx = i
+
+    if best_match and best_score >= 0.6:
+        removed = order.pop(best_idx)
+        await redis_client.save_session(session_id, session)
+        return json.dumps(
+            {"removed": removed["name"]}, ensure_ascii=False
+        )
+
+    return json.dumps(
+        {"error": f"'{args['item_name']}' ist nicht in der Bestellung."}, ensure_ascii=False
+    )
+
+
+async def _update_item_quantity(session_id: str, session: dict, args: dict) -> str:
+    item_name = args["item_name"].lower()
+    new_quantity = args["quantity"]
+    order = session["current_order"]
+
+    for item in order:
+        if item["name"].lower() == item_name or item_name in item["name"].lower():
+            if new_quantity <= 0:
+                order.remove(item)
+                await redis_client.save_session(session_id, session)
+                return json.dumps({"removed": item["name"]}, ensure_ascii=False)
+            item["quantity"] = new_quantity
+            await redis_client.save_session(session_id, session)
+            return json.dumps(
+                {"updated": item["name"], "quantity": new_quantity},
+                ensure_ascii=False,
             )
 
     return json.dumps(

@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bestellungen — Dashboard</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            background: #f5f5f5;
+            color: #333;
+            padding: 20px;
+        }
+        h1 { margin-bottom: 20px; font-size: 1.5rem; }
+        .status-bar {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 20px;
+            align-items: center;
+        }
+        .dot {
+            width: 10px; height: 10px;
+            border-radius: 50%;
+            background: #e74c3c;
+        }
+        .dot.connected { background: #2ecc71; }
+        #orders {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .order-card {
+            background: white;
+            border-radius: 8px;
+            padding: 16px;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            animation: slideIn 0.3s ease;
+        }
+        .order-card.new {
+            border-left: 4px solid #e74c3c;
+        }
+        .order-card.in_preparation {
+            border-left: 4px solid #f39c12;
+        }
+        .order-card.done {
+            border-left: 4px solid #2ecc71;
+        }
+        .order-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 8px;
+        }
+        .channel-badge {
+            font-size: 0.75rem;
+            padding: 2px 8px;
+            border-radius: 12px;
+            background: #e8e8e8;
+            font-weight: 600;
+        }
+        .channel-badge.voice { background: #d4edda; color: #155724; }
+        .channel-badge.whatsapp { background: #d1ecf1; color: #0c5460; }
+        .channel-badge.test { background: #fff3cd; color: #856404; }
+        .order-items { margin: 8px 0; font-size: 0.9rem; }
+        .order-items li { margin-left: 16px; }
+        .order-footer {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 8px;
+            font-size: 0.85rem;
+            color: #888;
+        }
+        .total { font-weight: 700; color: #333; font-size: 1rem; }
+        select {
+            padding: 4px 8px;
+            border-radius: 4px;
+            border: 1px solid #ddd;
+            font-size: 0.85rem;
+        }
+        .empty {
+            text-align: center;
+            color: #aaa;
+            margin-top: 60px;
+            font-size: 1.1rem;
+        }
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(-10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body>
+    <h1>Bestellungen</h1>
+    <div class="status-bar">
+        <div class="dot" id="statusDot"></div>
+        <span id="statusText">Verbinde...</span>
+    </div>
+    <div id="orders">
+        <div class="empty" id="emptyMsg">Noch keine Bestellungen</div>
+    </div>
+
+    <script>
+        const ordersEl = document.getElementById('orders');
+        const emptyMsg = document.getElementById('emptyMsg');
+        const statusDot = document.getElementById('statusDot');
+        const statusText = document.getElementById('statusText');
+
+        function connect() {
+            const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+            const ws = new WebSocket(`${proto}://${location.host}/ws/dashboard`);
+
+            ws.onopen = () => {
+                statusDot.classList.add('connected');
+                statusText.textContent = 'Live';
+            };
+
+            ws.onclose = () => {
+                statusDot.classList.remove('connected');
+                statusText.textContent = 'Getrennt — verbinde neu...';
+                setTimeout(connect, 2000);
+            };
+
+            ws.onmessage = (event) => {
+                const order = JSON.parse(event.data);
+                addOrderCard(order);
+            };
+        }
+
+        function addOrderCard(order) {
+            emptyMsg.style.display = 'none';
+
+            const card = document.createElement('div');
+            card.className = `order-card new`;
+            card.id = `order-${order.id}`;
+
+            const time = new Date(order.created_at || order.time).toLocaleTimeString('de-DE', {
+                hour: '2-digit', minute: '2-digit'
+            });
+
+            const items = (order.items || []).map(i =>
+                `<li>${i.quantity}x ${i.name}${i.notes ? ' (' + i.notes + ')' : ''} — ${i.price}€</li>`
+            ).join('');
+
+            const channel = order.channel || 'test';
+            const deliveryLabel = order.delivery_type === 'delivery'
+                ? `Lieferung: ${order.address || '?'}`
+                : 'Abholung';
+
+            card.innerHTML = `
+                <div class="order-header">
+                    <span class="channel-badge ${channel}">${channel.toUpperCase()}</span>
+                    <span>${time}</span>
+                </div>
+                <ul class="order-items">${items}</ul>
+                <div class="order-footer">
+                    <span>${deliveryLabel}</span>
+                    <span class="total">${order.total}</span>
+                    <select onchange="updateStatus('${order.id}', this.value)">
+                        <option value="pending" selected>Offen</option>
+                        <option value="in_preparation">In Zubereitung</option>
+                        <option value="done">Fertig</option>
+                    </select>
+                </div>
+            `;
+
+            ordersEl.prepend(card);
+        }
+
+        async function updateStatus(orderId, status) {
+            const card = document.getElementById(`order-${orderId}`);
+            if (card) {
+                card.className = `order-card ${status}`;
+            }
+            await fetch(`/api/orders/${orderId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ status }),
+            });
+        }
+
+        // Bestehende Bestellungen laden
+        async function loadExisting() {
+            const res = await fetch('/api/orders');
+            const orders = await res.json();
+            orders.reverse().forEach(addOrderCard);
+        }
+
+        loadExisting();
+        connect();
+    </script>
+</body>
+</html>
